@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sev-ai — on-device document extraction</title>
+<style>
+  :root { font-family: system-ui, sans-serif; color: #1a1a1a; }
+  body { margin: 0; background: #f5f6f8; }
+  header { background: #14324f; color: #fff; padding: 14px 22px; }
+  header h1 { margin: 0; font-size: 18px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .85; }
+  main { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 14px; padding: 14px 22px; align-items: start; }
+  section { background: #fff; border-radius: 10px; padding: 14px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); min-height: 220px; }
+  h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; color: #14324f; }
+  #preview { max-width: 100%; border-radius: 6px; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+  code, pre { background: #f0f2f5; border-radius: 4px; padding: 1px 4px; font-size: 12px; }
+  pre { padding: 10px; overflow: auto; max-height: 300px; white-space: pre-wrap; }
+  .withheld li { margin-bottom: 6px; }
+  .withheld { border-left: 3px solid #c0392b; padding-left: 12px; }
+  #status { font-size: 13px; color: #555; margin-top: 8px; }
+  button { background: #14324f; color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #9aa7b3; cursor: not-allowed; }
+  .note { font-size: 12px; color: #666; margin-top: 8px; }
+  a { color: #14324f; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sev-ai · document → attributes, on your device</h1>
+  <p>The image and every identifier on it stay in this browser tab. Only derived,
+     minimised attributes are sent — inspect the exact payload before it goes.</p>
+</header>
+<main>
+  <section>
+    <h2>1 · Your document</h2>
+    <input type="file" id="file" accept="image/*">
+    <label class="note" style="display:block;margin-top:8px">Local model:
+      <select id="model">
+        <option value="fast">Qwen 0.5B (~350 MB, faster)</option>
+        <option value="better">Qwen 1.5B (~950 MB, better)</option>
+      </select>
+    </label>
+    <div id="status">Choose a photo of any government document (e.g. Aadhaar card).</div>
+    <img id="preview" alt="">
+  </section>
+
+  <section>
+    <h2>2 · Processed on this device</h2>
+    <div id="processed"><p class="note">Nothing yet — pick an image. OCR (~15&nbsp;MB) and the
+      extraction model (Qwen, WebGPU) both run in this tab and are cached after first download;
+      no network request ever carries the image, the OCR text, or the full record below.</p></div>
+  </section>
+
+  <section>
+    <h2>3 · What reaches the server</h2>
+    <pre id="payload"></pre>
+    <button id="send" disabled>Send these attributes</button>
+    <pre id="serverReply"></pre>
+    <p class="note">Server view: <a href="/docs" target="_blank">Swagger UI (/docs)</a> —
+       try <code>GET /api/profile/attributes/last</code> to see exactly what the server stored.</p>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+backend/chroma_db/
+backend/tips.txt
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+backend/venv/
+backend/user_db.json
+backend/rpa_error.png
+.pytest_cache/
+node_modules/
+*.log

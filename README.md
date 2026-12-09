@@ -1,0 +1,52 @@
+# Sev-ai: government scheme discovery
+
+Sev-ai helps Indian citizens find the government schemes they qualify for. Describe yourself in chat ("I am a farmer in Tamil Nadu"), or upload a document such as a marksheet or certificate. You get the matching schemes, a verdict on each and what is still missing.
+
+![Sev-ai demo: on-device extraction, chat, and the server-memory panel](docs/screenshot.png)
+
+## Why it is built this way
+
+- **Rules decide eligibility, not an LLM.** An LLM turns each scheme's eligibility text into a rule tree once, offline, and every rule is checked against its source text. At request time a deterministic three-valued engine (eligible / not eligible / need more info) gives the verdict. The LLM only phrases the answer, and if it is unavailable the app still works.
+- **Documents never reach the server.** OCR and a small on-device model (Qwen 0.5B/1.5B in the browser) read the document locally. Only derived attributes such as `state` or `occupation` are sent. The right-hand panel shows everything the server stores, and the API rejects identifying fields.
+- **Real data.** It covers 3,397 schemes from myScheme, normalised by a reproducible pipeline that uses only the Python standard library.
+
+## Stack
+
+FastAPI · Python 3.12 · sentence-transformers + BM25 hybrid retrieval · Groq (offline rule compiler) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
+
+## Run it
+
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+python -m pipeline run          # build scheme data (~10 s, no network)
+python -m rag build             # build the search index (first run downloads the embedding model)
+python -m uvicorn server:app --port 8000
+```
+
+Open <http://localhost:8000/app/> for the demo, or <http://localhost:8000/docs> for the API.
+
+The Groq key is optional; it is used only by the rule compiler. To recompile rules, put `GROQ_API_KEY=...` in `backend/.env`.
+
+```powershell
+python -m pytest tests/ -q      # 68 tests, no network
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `backend/pipeline/` | CSV → normalised, enriched scheme records |
+| `backend/compiler/` | eligibility prose → validated rule trees (LLM, offline) |
+| `backend/rules/` | attribute vocabulary, validator, three-valued evaluator |
+| `backend/rag/` | hybrid retrieval and the chat orchestrator |
+| `backend/server.py` | API and privacy boundary |
+| `backend/static/` | browser UI and on-device extractor |
+| `sev-ai-frontend/`, `backend/main.py`, `backend/app/` | first hackathon prototype (React), kept for reference |
+
+[backend/ARCHITECTURE.md](backend/ARCHITECTURE.md) has the full design.
+
+Built by the Semmolzhi Coders team.

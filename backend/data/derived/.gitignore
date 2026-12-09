@@ -1,0 +1,6 @@
+# Intermediate stages are wholly contained in the final artefact and regenerate
+# in a few seconds (`python -m pipeline run`). Only the published stage is
+# committed, so that recompilations produce a reviewable diff without carrying
+# three copies of the same text through git history.
+01_parsed.jsonl
+02_normalized.jsonl

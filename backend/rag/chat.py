@@ -1,0 +1,304 @@
+"""Chat orchestration: route -> retrieve/evaluate -> grounded generation.
+
+The LLM's three jobs here, and the one it never gets:
+  1. route a message to a mode (discover / find / ask / smalltalk)
+  2. rewrite conversational follow-ups into standalone queries
+  3. write the reply -- grounded strictly in retrieved passages and rule
+     verdicts handed to it, never from its own knowledge of schemes
+
+Eligibility never comes from the model. Verdicts arrive pre-computed from the
+rule engine and are passed into the prompt as facts to be explained, not
+questions to be answered. If generation fails entirely, the structured
+results still go back to the caller -- the system degrades from
+"conversational" to "structured", never from "working" to "down".
+"""
+
+import json
+
+from compiler.client import GroqJSON, LLMError
+from pipeline import config as pconfig
+from pipeline import io as pio
+from rules.engine import evaluate
+from rules.render import render_atom
+
+ROUTER_SYSTEM = """Route a user message in a government-scheme assistant. Output ONLY JSON.
+
+Modes:
+  "discover"  -- user wants to know what they are eligible for overall
+  "find"      -- user states a need/topic ("crop subsidy", "help for widows")
+  "ask"       -- user asks about the current scheme under discussion
+  "smalltalk" -- greetings or off-topic
+
+Also:
+1. Rewrite the message into a standalone search query (resolve pronouns from
+   the conversation context).
+2. Extract attributes the user DECLARES ABOUT THEMSELVES (declaration is
+   enough; no proof needed). Only these keys, only when clearly stated:
+   state (Indian state/UT), age (integer), gender (male|female|transgender),
+   caste_category (general|obc|sc|st|pvtg|dnt), annual_income (rupees/year),
+   occupation (farmer|fisherman|construction_worker|artisan|weaver|student|
+   entrepreneur|unemployed|other...), education_level (below_10th|class_10th|
+   class_12th|diploma|undergraduate|postgraduate|doctorate), is_student (bool),
+   bpl (bool), disability (bool), minority (bool),
+   marital_status (single|married|widowed|divorced|deserted).
+   "I am a 12th graduate" -> education_level="class_12th".
+   "12th pass student from Trichy" -> education_level, is_student=true, state="Tamil Nadu".
+   Facts about OTHER people (a missing husband, a parent) are NOT the user's
+   attributes -- do not extract those.
+
+Output: {"mode":"...","query":"...","declared":{...}}"""
+
+ANSWER_SYSTEM = """You are Sev-ai, a helpful Indian government-scheme assistant.
+
+Answer the user using ONLY the CONTEXT below. Rules:
+- Never invent scheme facts. If the context does not contain the answer, say so and name which scheme detail is missing.
+- Eligibility verdicts in the context are computed by a deterministic rule engine. Report them as given -- never second-guess them, never produce your own eligibility judgement.
+- A "needs more info" verdict lists what is unknown; tell the user what to provide or upload.
+- Clauses marked "verify manually" could not be checked automatically; quote them to the user as things to confirm themselves.
+- If the context contains "ask_the_user_next" questions, end your reply by asking them (naturally, at most three) — they are computed from the eligibility rules and each answer will unlock schemes.
+- Be concise and concrete. Amounts in ₹."""
+
+
+class SchemeStore:
+    """Rule trees + normalized text, loaded once."""
+
+    def __init__(self):
+        self.records = {r["id"]: r for r in pio.read_jsonl(pconfig.STAGE_OUTPUTS[3])}
+        rules_path = pconfig.DERIVED_DIR / "04_rules.jsonl"
+        self.rules = {}
+        if rules_path.exists():
+            self.rules = {e["id"]: e for e in pio.read_jsonl(rules_path)}
+
+    def verdict(self, scheme_id, profile, documents=None):
+        """Rule-engine verdict for one scheme, or an honest 'uncompiled'."""
+        entry = self.rules.get(scheme_id)
+        if not entry or not entry.get("tree"):
+            return {"verdict": "unverified",
+                    "note": "eligibility rules not yet compiled for this scheme"}
+        result = evaluate(entry["tree"], profile, documents)
+        out = {"verdict": result.verdict,
+               "matched": _count_true_atoms(result.trace)}
+        if result.verdict == "ineligible":
+            out["failed"] = [render_atom(a) for a in result.failing_atoms()
+                             if "unsupported" not in a]
+        if result.verdict == "needs_info":
+            out["missing"] = sorted(
+                a for a in result.unknown_attributes() if a != "unsupported")
+        manual = [a["unsupported"] for a in _tree_atoms(entry["tree"])
+                  if "unsupported" in a]
+        if manual:
+            out["verify_manually"] = manual[:4]
+        return out
+
+
+def _tree_atoms(tree):
+    from rules.render import atoms
+    return atoms(tree)
+
+
+def _count_true_atoms(trace):
+    """Positive evidence: how many attribute atoms this user actually
+    satisfies. Distinguishes 'close match' (some conditions confirmed) from
+    'we merely know nothing' (all atoms unknown)."""
+    count = 0
+    stack = [trace]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        for key in ("all", "any", "of"):
+            if key in node:
+                stack.extend(node[key])
+        if "not" in node:
+            stack.append(node["not"])
+        if "attr" in node and node.get("_value") == "true":
+            count += 1
+    return count
+
+
+# How each missing attribute is asked for. Deterministic phrasing: question
+# generation is not a place where creativity helps.
+QUESTION_TEXT = {
+    "state": "Which state or union territory do you live in?",
+    "age": "How old are you?",
+    "gender": "What is your gender (male / female / transgender)?",
+    "caste_category": "Which category do you belong to (General / OBC / SC / ST / PVTG / DNT)?",
+    "annual_income": "What is your family's annual income in rupees?",
+    "occupation": "What do you do (farmer, fisherman, student, worker, ...)?",
+    "education_level": "What is your highest education level?",
+    "education_state": "In which state did you study?",
+    "is_student": "Are you currently a student?",
+    "bpl": "Do you hold a BPL card?",
+    "disability": "Do you have a disability?",
+    "disability_pct": "What is your disability percentage (as certified)?",
+    "minority": "Do you belong to a minority community?",
+    "marital_status": "What is your marital status?",
+    "residence_area": "Do you live in an urban or rural area?",
+    "land_holding_acres": "How much land do you hold (in acres)?",
+    "employment_sector": "Do you work in government, private, or are you self-employed/unemployed?",
+    "has_bank_account": "Do you have a bank account?",
+    "board_registrations": "Are you registered with any welfare board (e.g. construction workers board)?",
+}
+
+
+def followup_questions(results, profile, max_questions=3):
+    """Greedy set-cover: ask for the attributes that unblock the most
+    NEEDS_INFO schemes. This is the rule engine driving the conversation --
+    the questions are derived from what would actually change verdicts, not
+    from what sounds plausible to a model."""
+    from collections import Counter
+    counts = Counter()
+    for r in results:
+        if r.get("verdict") != "needs_info":
+            continue
+        for attr in r.get("missing", []):
+            if attr in profile or attr.startswith("document:"):
+                continue
+            if attr in QUESTION_TEXT:
+                counts[attr] += 1
+    return [
+        {"attribute": attr, "question": QUESTION_TEXT[attr], "unblocks_schemes": n}
+        for attr, n in counts.most_common(max_questions)
+    ]
+
+
+class Chat:
+    def __init__(self, index, store=None, llm=None):
+        self.index = index
+        self.store = store or SchemeStore()
+        self.llm = llm or GroqJSON(requests_per_second=1.0)
+
+    def _route(self, message, history):
+        context = "\n".join(history[-6:])
+        declared = {}
+        try:
+            reply = self.llm.ask([
+                {"role": "system", "content": ROUTER_SYSTEM},
+                {"role": "user",
+                 "content": f"CONVERSATION:\n{context}\n\nMESSAGE: {message}"},
+            ])
+            mode = reply.get("mode", "find")
+            query = reply.get("query") or message
+            raw = reply.get("declared") or {}
+            # Same wall as the server: closed vocabulary, validated values.
+            from rules import attributes as A
+            for key, value in raw.items():
+                key = str(key).lower()
+                if isinstance(value, str):
+                    value = value.strip()
+                if key in A.ATTRIBUTES and A.is_valid_value(key, value):
+                    declared[key] = value
+        except LLMError:
+            mode, query = "find", message  # degraded: treat as a search
+        return mode, query, declared
+
+    def turn(self, message, profile=None, history=None, current_scheme=None,
+             documents=None):
+        profile = dict(profile or {})
+        history = history or []
+        mode, query, declared = self._route(message, history)
+
+        # Declared attributes count exactly like document-derived ones:
+        # declaration is enough, documents are a convenience.
+        profile.update(declared)
+
+        if mode == "smalltalk":
+            return {"mode": mode, "profile": profile, "declared": declared,
+                    "reply": "Hello! Tell me what you need — for example "
+                             "\"crop subsidy\" or \"scholarships for my daughter\" — "
+                             "or share your details and I'll find schemes you can get."}
+
+        if mode == "ask" and current_scheme:
+            passages = self.index.search_passages(query, current_scheme, k=4)
+            verdict = self.store.verdict(current_scheme, profile, documents)
+            context = {
+                "scheme": self.store.records[current_scheme]["normalized"]["scheme_name"],
+                "passages": [{"field": p["field"], "text": p["text"]} for p in passages],
+                "your_eligibility": verdict,
+            }
+            return self._generate(mode, message, context,
+                                  results=[{"id": current_scheme, **verdict}],
+                                  profile=profile, declared=declared, questions=[])
+
+        # discover / find both end in ranked schemes + verdicts; find adds
+        # topical retrieval first.
+        state = profile.get("state")
+        if mode == "find":
+            hits = self.index.search_schemes(query, state=state, k=8)
+        else:
+            # Discovery is rules-first: every scheme with compiled rules is
+            # evaluated against the profile (microseconds each), so nothing
+            # eligible can be missed. Retrieval on a profile-derived query
+            # supplies topical candidates for the not-yet-compiled rest.
+            hits = [{"id": sid} for sid in self.store.rules
+                    if self.store.rules[sid].get("tree")]
+            profile_query = " ".join(str(v) for v in profile.values()) or query
+            for hit in self.index.search_schemes(profile_query, state=state, k=12):
+                if all(h["id"] != hit["id"] for h in hits):
+                    hits.append(hit)
+            names = {s["id"]: s for s in self.index.schemes}
+            for h in hits:
+                if "name" not in h and h["id"] in names:
+                    h["name"] = names[h["id"]]["name"]
+                    h["state"] = names[h["id"]]["state"]
+            # State filter for rule-sourced hits too: never show another
+            # state's scheme to a user whose state we know.
+            if state:
+                hits = [h for h in hits
+                        if h.get("state") in (state, None)
+                        or names.get(h["id"], {}).get("level") == "Central"]
+
+        results = []
+        for hit in hits:
+            verdict = self.store.verdict(hit["id"], profile, documents)
+            results.append({"id": hit["id"], "name": hit["name"], **verdict})
+
+        # eligible first, then needs_info, then unverified; ineligible last
+        # needs_info with confirmed matches is a genuine close match and
+        # outranks unverified; needs_info with zero positive evidence is just
+        # ignorance wearing a compiled tree, and ranks below.
+        def rank(r):
+            v = r["verdict"]
+            if v == "eligible":
+                return (0, 0)
+            if v == "needs_info":
+                return (1, -r.get("matched", 0)) if r.get("matched") else (3, 0)
+            if v == "unverified":
+                return (2, 0)
+            return (4, 0)
+        results.sort(key=rank)
+        if mode == "discover":
+            # Rules-first discovery: verified verdicts lead; a topical tail of
+            # unverified schemes is capped so it cannot drown them.
+            strong = [r for r in results if r["verdict"] == "eligible"
+                      or (r["verdict"] == "needs_info" and r.get("matched"))]
+            tail = [r for r in results if r["verdict"] == "unverified"][:4]
+            weak = [r for r in results
+                    if r["verdict"] == "needs_info" and not r.get("matched")][:3]
+            results = (strong + tail + weak)[:10]
+
+        # The rule engine decides what to ask next: which unknown attributes
+        # would unblock the most of these schemes.
+        questions = followup_questions(results, profile)
+
+        context = {"matching_schemes": results[:8],
+                   "known_about_user": profile,
+                   "ask_the_user_next": [q["question"] for q in questions]}
+        return self._generate(mode, message, context, results=results[:10],
+                              profile=profile, declared=declared,
+                              questions=questions)
+
+    def _generate(self, mode, message, context, results,
+                  profile=None, declared=None, questions=None):
+        try:
+            text = self.llm.ask_text([
+                {"role": "system", "content": ANSWER_SYSTEM},
+                {"role": "user", "content":
+                    f"CONTEXT:\n{json.dumps(context, ensure_ascii=False, indent=1)}"
+                    f"\n\nUSER: {message}\n\nReply (plain text):"},
+            ])
+        except LLMError:
+            text = None  # degraded mode: structured results only
+        return {"mode": mode, "reply": text, "results": results,
+                "profile": profile or {}, "declared": declared or {},
+                "questions": questions or []}
