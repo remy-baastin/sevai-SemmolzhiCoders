@@ -29,7 +29,7 @@ python -m uvicorn server:app --port 8000
 
 Open <http://localhost:8000/app/> for the demo, or <http://localhost:8000/docs> for the API.
 
-The Groq key is optional; it is used only by the rule compiler. To recompile rules, put `GROQ_API_KEY=...` in `backend/.env`.
+The Groq key is optional. Without it, search and the rule-based verdicts still work, but chat replies are not written in prose and attributes are not extracted from free text. With `GROQ_API_KEY=...` in `backend/.env` you get the full chat, and you can recompile rules.
 
 ```powershell
 python -m pytest tests/ -q      # 68 tests, no network

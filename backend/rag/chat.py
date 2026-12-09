@@ -162,11 +162,25 @@ def followup_questions(results, profile, max_questions=3):
     ]
 
 
+class _NoLLM:
+    """Stand-in when no API key is configured: every call takes the degraded path."""
+
+    def ask(self, *args, **kwargs):
+        raise LLMError("no LLM configured")
+
+    ask_text = ask
+
+
 class Chat:
     def __init__(self, index, store=None, llm=None):
         self.index = index
         self.store = store or SchemeStore()
-        self.llm = llm or GroqJSON(requests_per_second=1.0)
+        if llm is None:
+            try:
+                llm = GroqJSON(requests_per_second=1.0)
+            except LLMError:
+                llm = _NoLLM()  # rules + retrieval still work without a key
+        self.llm = llm
 
     def _route(self, message, history):
         context = "\n".join(history[-6:])
