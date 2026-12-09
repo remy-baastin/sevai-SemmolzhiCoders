@@ -15,5 +15,7 @@ services:
         value: /opt/render/project/src/backend/.hf-cache
       - key: MALLOC_ARENA_MAX # lower memory fragmentation on the 512 MB free plan
         value: "2"
-      - key: GROQ_API_KEY     # optional: enables prose replies; leave empty to skip
+      - key: GEMINI_API_KEY   # optional: enables prose replies (used first if set)
+        sync: false
+      - key: GROQ_API_KEY     # optional alternative to Gemini
         sync: false

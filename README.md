@@ -14,7 +14,7 @@ Sev-ai helps Indian citizens find the government schemes they qualify for. Descr
 
 ## Stack
 
-FastAPI · Python 3.12 · bge-small embeddings (ONNX Runtime to serve, PyTorch to build) + BM25 hybrid retrieval · Groq (offline rule compiler) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
+FastAPI · Python 3.12 · bge-small embeddings (ONNX Runtime to serve, PyTorch to build) + BM25 hybrid retrieval · Gemini or Groq (rule compiler + chat narration) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
 
 ## Run it
 
@@ -36,7 +36,7 @@ python -m rag build             # embeddings for 3,397 schemes + 22,107 passages
 
 Open <http://localhost:8000/app/> for the demo, or <http://localhost:8000/docs> for the API.
 
-The Groq key is optional. Without it, search and the rule-based verdicts still work, but chat replies are not written in prose and attributes are not extracted from free text. With `GROQ_API_KEY=...` in `backend/.env` you get the full chat, and you can recompile rules.
+The LLM key is optional: `GEMINI_API_KEY` (used first) or `GROQ_API_KEY`, in `backend/.env`. Without one, search and the rule-based verdicts still work, but chat replies are not written in prose and attributes are not extracted from free text. `GEMINI_MODEL` overrides the default `gemini-2.5-flash`.
 
 ```powershell
 python -m pytest tests/ -q      # 68 tests, no network (needs requirements-build.txt)

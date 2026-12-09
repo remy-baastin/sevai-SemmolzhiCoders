@@ -15,7 +15,7 @@ results still go back to the caller -- the system degrades from
 
 import json
 
-from compiler.client import GroqJSON, LLMError
+from compiler.client import LLMError, make_llm
 from pipeline import config as pconfig
 from pipeline import io as pio
 from rules.engine import evaluate
@@ -177,7 +177,7 @@ class Chat:
         self.store = store or SchemeStore()
         if llm is None:
             try:
-                llm = GroqJSON(requests_per_second=1.0)
+                llm = make_llm(requests_per_second=1.0)
             except LLMError:
                 llm = _NoLLM()  # rules + retrieval still work without a key
         self.llm = llm

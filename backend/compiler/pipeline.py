@@ -24,7 +24,7 @@ from pipeline import io as pio
 from rules.render import atoms, render_atom
 from rules.validate import RuleValidationError, validate
 
-from .client import GroqJSON, LLMError
+from .client import LLMError, make_llm
 from .coverage import enforce_coverage
 from .grounding import GroundingFailure, ground_tree
 from .prompts import compile_messages, entailment_messages
@@ -151,7 +151,7 @@ def load_existing():
 def run(limit=None, only=None, force=False, requests_per_second=1.0):
     records = list(pio.read_jsonl(pconfig.STAGE_OUTPUTS[3]))
     existing = load_existing()
-    llm = GroqJSON(requests_per_second=requests_per_second)
+    llm = make_llm(requests_per_second=requests_per_second)
 
     todo = []
     for r in records:

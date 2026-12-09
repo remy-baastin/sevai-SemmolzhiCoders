@@ -1,4 +1,4 @@
-"""Thin Groq client: JSON in, parsed JSON out, with backoff and pacing.
+"""Thin LLM clients (Groq or Gemini): JSON in, parsed JSON out, with backoff and pacing.
 
 Rate limiting is a token bucket on our side -- the public Groq tier throttles
 hard, and a compile run that dies at scheme 2,900 for impatience is a waste of
@@ -11,8 +11,8 @@ import os
 import re
 import time
 
+import httpx
 from dotenv import load_dotenv
-from groq import Groq
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 
@@ -27,12 +27,19 @@ class GroqJSON:
         key = os.getenv("GROQ_API_KEY")
         if not key:
             raise LLMError("GROQ_API_KEY missing from backend/.env")
+        from groq import Groq
         self.client = Groq(api_key=key)
         self.model = model or os.getenv("COMPILER_MODEL", DEFAULT_MODEL)
         self.min_interval = 1.0 / requests_per_second
         self.max_retries = max_retries
         self._last_call = 0.0
         self.calls = 0
+
+    def _complete(self, messages, temperature):
+        reply = self.client.chat.completions.create(
+            model=self.model, messages=messages, temperature=temperature,
+        )
+        return reply.choices[0].message.content
 
     def _pace(self):
         wait = self.min_interval - (time.monotonic() - self._last_call)
@@ -74,11 +81,7 @@ class GroqJSON:
             self._pace()
             try:
                 self.calls += 1
-                reply = self.client.chat.completions.create(
-                    model=self.model, messages=messages,
-                    temperature=temperature,
-                )
-                return self._parse(reply.choices[0].message.content)
+                return self._parse(self._complete(messages, temperature))
             except LLMError:
                 raise  # unparseable content is the caller's problem, not a retry
             except Exception as exc:  # rate limits, transient network
@@ -95,10 +98,7 @@ class GroqJSON:
             self._pace()
             try:
                 self.calls += 1
-                reply = self.client.chat.completions.create(
-                    model=self.model, messages=messages, temperature=temperature,
-                )
-                return reply.choices[0].message.content.strip()
+                return self._complete(messages, temperature).strip()
             except Exception as exc:
                 last_error = exc
                 if self._quota_exhausted(exc) and self._switch_model():
@@ -116,3 +116,47 @@ class GroqJSON:
             return json.loads(match.group(0))
         except json.JSONDecodeError as exc:
             raise LLMError(f"malformed JSON: {exc}") from exc
+
+
+class GeminiJSON(GroqJSON):
+    """Same interface, backed by Google Gemini's OpenAI-compatible endpoint."""
+
+    ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    DEFAULT_MODEL = "gemini-2.5-flash"
+
+    def __init__(self, model=None, requests_per_second=1.0, max_retries=5):
+        load_dotenv()
+        self.key = os.getenv("GEMINI_API_KEY")
+        if not self.key:
+            raise LLMError("GEMINI_API_KEY missing from backend/.env")
+        self.model = model or os.getenv("GEMINI_MODEL", self.DEFAULT_MODEL)
+        self.http = httpx.Client(timeout=60)
+        self.min_interval = 1.0 / requests_per_second
+        self.max_retries = max_retries
+        self._last_call = 0.0
+        self.calls = 0
+
+    def _complete(self, messages, temperature):
+        r = self.http.post(
+            self.ENDPOINT,
+            headers={"Authorization": f"Bearer {self.key}"},
+            json={"model": self.model, "messages": messages, "temperature": temperature},
+        )
+        if r.status_code >= 400:
+            raise RuntimeError(f"{r.status_code} {r.text[:200]}")
+        return r.json()["choices"][0]["message"]["content"] or ""
+
+    def _switch_model(self):
+        return False
+
+
+def make_llm(requests_per_second=1.0):
+    """Gemini if GEMINI_API_KEY is set, else Groq if GROQ_API_KEY is set.
+
+    Set LLM_PROVIDER=groq or =gemini to force one.
+    """
+    load_dotenv()
+    provider = os.getenv("LLM_PROVIDER", "").lower()
+    if provider == "groq" or (not provider and not os.getenv("GEMINI_API_KEY")):
+        return GroqJSON(requests_per_second=requests_per_second)
+    return GeminiJSON(requests_per_second=requests_per_second)
