@@ -11,3 +11,4 @@ backend/rpa_error.png
 .pytest_cache/
 node_modules/
 *.log
+backend/.hf-cache/

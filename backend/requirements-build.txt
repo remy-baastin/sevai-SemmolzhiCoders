@@ -1,0 +1,7 @@
+# Index build (python -m rag build) and tests. CPU torch keeps the install
+# ~200 MB; for GPU, reinstall torch from the CUDA index:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+-r requirements.txt
+torch==2.13.0
+sentence-transformers==5.6.0
+pytest==9.1.1

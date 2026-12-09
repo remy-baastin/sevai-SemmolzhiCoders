@@ -12,7 +12,7 @@ Sev-ai helps Indian citizens find the government schemes they qualify for. Descr
 
 ## Stack
 
-FastAPI · Python 3.12 · sentence-transformers + BM25 hybrid retrieval · Groq (offline rule compiler) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
+FastAPI · Python 3.12 · bge-small embeddings (ONNX Runtime to serve, PyTorch to build) + BM25 hybrid retrieval · Groq (offline rule compiler) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
 
 ## Run it
 
@@ -20,11 +20,16 @@ FastAPI · Python 3.12 · sentence-transformers + BM25 hybrid retrieval · Groq 
 cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-
-python -m pipeline run          # build scheme data (~10 s, no network)
-python -m rag build             # build the search index (first run downloads the embedding model)
+pip install -r requirements.txt   # serving only: no PyTorch, ~470 MB RAM
 python -m uvicorn server:app --port 8000
+```
+
+The search index is committed (`backend/data/index/`). To rebuild the data and index:
+
+```powershell
+pip install -r requirements-build.txt
+python -m pipeline run          # scheme data (~10 s, stdlib only)
+python -m rag build             # embeddings for 3,397 schemes + 22,107 passages
 ```
 
 Open <http://localhost:8000/app/> for the demo, or <http://localhost:8000/docs> for the API.
@@ -32,8 +37,12 @@ Open <http://localhost:8000/app/> for the demo, or <http://localhost:8000/docs> 
 The Groq key is optional. Without it, search and the rule-based verdicts still work, but chat replies are not written in prose and attributes are not extracted from free text. With `GROQ_API_KEY=...` in `backend/.env` you get the full chat, and you can recompile rules.
 
 ```powershell
-python -m pytest tests/ -q      # 68 tests, no network
+python -m pytest tests/ -q      # 68 tests, no network (needs requirements-build.txt)
 ```
+
+## Deploy
+
+`render.yaml` is a Render Blueprint for the free plan: New → Blueprint → this repo. Queries are embedded with the int8 ONNX export of bge-small (cosine ≥ 0.99 to the full model), which keeps the service under the 512 MB limit.
 
 ## Layout
 

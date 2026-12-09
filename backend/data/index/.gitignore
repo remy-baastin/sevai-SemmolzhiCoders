@@ -1,2 +1,2 @@
-*
-!.gitignore
+# Built index is committed so the API can be served without PyTorch.
+# Rebuild with: python -m rag build (needs requirements-build.txt)
