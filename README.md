@@ -2,6 +2,8 @@
 
 Sev-ai helps Indian citizens find the government schemes they qualify for. Describe yourself in chat ("I am a farmer in Tamil Nadu"), or upload a document such as a marksheet or certificate. You get the matching schemes, a verdict on each and what is still missing.
 
+**Live demo: https://sev-ai.onrender.com/app/** (free hosting: the first visit after a quiet spell takes about a minute to wake up).
+
 ![Sev-ai demo: on-device extraction, chat, and the server-memory panel](docs/screenshot.png)
 
 ## Why it is built this way
