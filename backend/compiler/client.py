@@ -129,7 +129,7 @@ class GeminiJSON(GroqJSON):
         self.key = os.getenv("GEMINI_API_KEY")
         if not self.key:
             raise LLMError("GEMINI_API_KEY missing from backend/.env")
-        self.model = model or os.getenv("GEMINI_MODEL", self.DEFAULT_MODEL)
+        self.model = model or os.getenv("GEMINI_MODEL") or self.DEFAULT_MODEL
         self.http = httpx.Client(timeout=60)
         self.min_interval = 1.0 / requests_per_second
         self.max_retries = max_retries
