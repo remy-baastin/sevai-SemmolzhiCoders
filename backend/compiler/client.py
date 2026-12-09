@@ -122,19 +122,46 @@ class GeminiJSON(GroqJSON):
     """Same interface, backed by Google Gemini's OpenAI-compatible endpoint."""
 
     ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-    DEFAULT_MODEL = "gemini-2.5-flash"
+    MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    # newest first; Google retires names for new keys, so the first model this
+    # key can actually call is used (GEMINI_MODEL pins one; "auto" = pick)
+    PREFERENCE = ["gemini-3.5-flash", "gemini-3-flash", "gemini-3.5-flash-lite",
+                  "gemini-3-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
 
     def __init__(self, model=None, requests_per_second=1.0, max_retries=5):
         load_dotenv()
         self.key = os.getenv("GEMINI_API_KEY")
         if not self.key:
             raise LLMError("GEMINI_API_KEY missing from backend/.env")
-        self.model = model or os.getenv("GEMINI_MODEL") or self.DEFAULT_MODEL
         self.http = httpx.Client(timeout=60)
+        self.model = model or self._resolve_model()
         self.min_interval = 1.0 / requests_per_second
         self.max_retries = max_retries
         self._last_call = 0.0
         self.calls = 0
+
+    def _resolve_model(self):
+        wanted = (os.getenv("GEMINI_MODEL") or "auto").strip()
+        candidates = ([wanted] if wanted != "auto" else []) + self.PREFERENCE
+        try:
+            r = self.http.get(self.MODELS_URL, headers={"x-goog-api-key": self.key},
+                              params={"pageSize": 200})
+            r.raise_for_status()
+            listed = [m["name"].split("/")[-1] for m in r.json().get("models", [])
+                      if "generateContent" in m.get("supportedGenerationMethods", [])]
+            ordered = [c for c in candidates if c in listed]
+            ordered += sorted((n for n in listed if "flash" in n and n not in ordered), reverse=True)
+        except Exception:
+            ordered = candidates
+        for name in ordered:
+            try:
+                self.model = name
+                self._complete([{"role": "user", "content": "Reply with OK"}], 0.0)
+                print(f"[gemini] using {name}")
+                return name
+            except Exception as exc:
+                print(f"[gemini] {name} unavailable: {str(exc)[:120]}")
+        raise LLMError("no usable Gemini model for this key")
 
     def _complete(self, messages, temperature):
         r = self.http.post(
