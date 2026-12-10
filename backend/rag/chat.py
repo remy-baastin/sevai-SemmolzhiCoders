@@ -56,7 +56,8 @@ Answer the user using ONLY the CONTEXT below. Rules:
 - A "needs more info" verdict lists what is unknown; tell the user what to provide or upload.
 - Clauses marked "verify manually" could not be checked automatically; quote them to the user as things to confirm themselves.
 - If the context contains "ask_the_user_next" questions, end your reply by asking them (naturally, at most three) — they are computed from the eligibility rules and each answer will unlock schemes.
-- Be concise and concrete. Amounts in ₹."""
+- An "unverified" verdict only means the rules were not checked automatically. Do not apologise for it: present the most relevant schemes, say in one line what each gives (from its "benefits") and who it is for (from its "eligibility"), and tell the user to confirm eligibility on the scheme page.
+- Be concise and concrete. Amounts in ₹. Use a short bulleted list, one line per scheme; no tables."""
 
 
 class SchemeStore:
@@ -246,8 +247,12 @@ class Chat:
             # supplies topical candidates for the not-yet-compiled rest.
             hits = [{"id": sid} for sid in self.store.rules
                     if self.store.rules[sid].get("tree")]
-            profile_query = " ".join(str(v) for v in profile.values()) or query
-            for hit in self.index.search_schemes(profile_query, state=state, k=12):
+            profile_query = " ".join(str(v) for v in profile.values())
+            # topical relevance to what the person actually said + who they are
+            topical_hits = self.index.search_schemes(f"{query} {profile_query}".strip(),
+                                                     state=state, k=40)
+            topical_rank = {h["id"]: i for i, h in enumerate(topical_hits)}
+            for hit in topical_hits:
                 if all(h["id"] != hit["id"] for h in hits):
                     hits.append(hit)
             names = {s["id"]: s for s in self.index.schemes}
@@ -282,20 +287,35 @@ class Chat:
             return (4, 0)
         results.sort(key=rank)
         if mode == "discover":
-            # Rules-first discovery: verified verdicts lead; a topical tail of
-            # unverified schemes is capped so it cannot drown them.
-            strong = [r for r in results if r["verdict"] == "eligible"
-                      or (r["verdict"] == "needs_info" and r.get("matched"))]
-            tail = [r for r in results if r["verdict"] == "unverified"][:4]
-            weak = [r for r in results
-                    if r["verdict"] == "needs_info" and not r.get("matched")][:3]
-            results = (strong + tail + weak)[:10]
+            # Eligible verdicts lead. Everything else is ordered by topical
+            # relevance to the request, with confirmed rule matches as a boost:
+            # a scheme that matches only "state = X" but is about something
+            # else must not outrank the schemes the person asked about.
+            def discover_rank(r):
+                t = topical_rank.get(r["id"])
+                if r["verdict"] == "eligible":
+                    return (0, t if t is not None else 99)
+                if t is None:  # rule-sourced but off-topic
+                    return (2, -r.get("matched", 0))
+                boost = 4 * r.get("matched", 0) if r["verdict"] == "needs_info" else 0
+                return (1, t - boost)
+            results = sorted((r for r in results if r["verdict"] != "ineligible"),
+                             key=discover_rank)[:10]
 
         # The rule engine decides what to ask next: which unknown attributes
         # would unblock the most of these schemes.
         questions = followup_questions(results, profile)
 
-        context = {"matching_schemes": results[:8],
+        def _snip(text, n=260):
+            text = " ".join((text or "").split())
+            return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "…"
+
+        described = []
+        for r in results[:6]:
+            norm = self.store.records.get(r["id"], {}).get("normalized", {})
+            described.append({**r, "benefits": _snip(norm.get("benefits")),
+                              "eligibility": _snip(norm.get("eligibility"))})
+        context = {"matching_schemes": described,
                    "known_about_user": profile,
                    "ask_the_user_next": [q["question"] for q in questions]}
         return self._generate(mode, message, context, results=results[:10],

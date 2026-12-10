@@ -95,6 +95,14 @@
 </main>
 
 <script type="module">
+// one random id per browser: the server keeps a separate, expiring memory per id
+const SEVAI_SID = (() => {
+  let id = localStorage.getItem("sevai_session");
+  if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/[^A-Za-z0-9_-]/g, ""); localStorage.setItem("sevai_session", id); }
+  return id;
+})();
+const sfetch = (url, opts = {}) => fetch(url, { ...opts, headers: { ...(opts.headers || {}), "X-Session-Id": SEVAI_SID } });
+
 import { minimize } from "/extractor/minimize.js";
 import { webgpuAvailable, loadEngine, extractWithSLM } from "/extractor/slm.js";
 import * as V from "/extractor/validators.js";
@@ -105,7 +113,7 @@ const state = { profile: {}, history: [], localRecord: null };
 
 // ---------- server memory pane ----------
 async function refreshServer() {
-  const mem = await (await fetch("/api/memory")).json();
+  const mem = await (await ssfetch("/api/memory")).json();
   $("serverjson").textContent = JSON.stringify(mem, null, 1);
   const attrs = mem.attributes || {};
   const keys = Object.keys(attrs);
@@ -164,7 +172,7 @@ $("file").addEventListener("change", async (e) => {
     renderLocal(record, min, data.text);
     dstatus("3/3 · masked. Sending only the derived attributes…");
 
-    await fetch("/api/profile/attributes", {
+    await ssfetch("/api/profile/attributes", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(min.payload),
     });
@@ -230,7 +238,7 @@ async function send(text) {
   state.history.push("user: " + text);
   const t = add("bot", "…");
   try {
-    const d = await (await fetch("/api/chat", {
+    const d = await (await ssfetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, profile: state.profile, history: state.history }),
     })).json();
@@ -260,7 +268,7 @@ $("form").addEventListener("submit", e => {
 });
 
 $("reset").addEventListener("click", async () => {
-  await fetch("/api/memory", { method: "DELETE" });
+  await ssfetch("/api/memory", { method: "DELETE" });
   state.profile = {}; state.history = []; state.localRecord = null;
   $("log").innerHTML = ""; $("local").innerHTML = "<p class='empty'>No document processed yet.</p>";
   $("preview").removeAttribute("src"); dstatus("Reset. Upload a document.");

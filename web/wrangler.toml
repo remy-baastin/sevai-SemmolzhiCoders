@@ -1,0 +1,7 @@
+# Cloudflare Pages: npm run build && npx wrangler pages deploy
+name = "sev-ai"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"
+
+[vars]
+BACKEND_URL = "https://sev-ai.onrender.com"

@@ -2,7 +2,9 @@
 
 Sev-ai helps Indian citizens find the government schemes they qualify for. Describe yourself in chat ("I am a farmer in Tamil Nadu"), or upload a document such as a marksheet or certificate. You get the matching schemes, a verdict on each and what is still missing.
 
-**Live demo: https://sev-ai.onrender.com/app/** (free hosting: the first visit after a quiet spell takes about a minute to wake up).
+**Live app: https://sev-ai.pages.dev** · API: https://sev-ai.onrender.com/docs (free hosting: the first request after a quiet spell takes about a minute while the API wakes up).
+
+The app has five parts: **Home**, a **scheme explorer** (search and filter all 3,397 schemes, with a page per scheme: benefits, who can apply, documents, how to apply, official link), **Ask Sev-ai** chat, **My profile** (fill in facts or read them from a certificate on your device) and an **application tracker** with document checklists.
 
 ![Sev-ai demo: on-device extraction, chat, and the server-memory panel](docs/screenshot.png)
 
@@ -44,6 +46,9 @@ python -m pytest tests/ -q      # 68 tests, no network (needs requirements-build
 
 ## Deploy
 
+Frontend: `cd web; npm install; npm run build; npx wrangler pages deploy` (Cloudflare Pages, `BACKEND_URL` in `web/wrangler.toml`).
+
+API: 
 `render.yaml` is a Render Blueprint for the free plan: New → Blueprint → this repo. Queries are embedded with the int8 ONNX export of bge-small (cosine ≥ 0.99 to the full model), which keeps the service under the 512 MB limit.
 
 ## Layout
@@ -55,7 +60,8 @@ python -m pytest tests/ -q      # 68 tests, no network (needs requirements-build
 | `backend/rules/` | attribute vocabulary, validator, three-valued evaluator |
 | `backend/rag/` | hybrid retrieval and the chat orchestrator |
 | `backend/server.py` | API and privacy boundary |
-| `backend/static/` | browser UI and on-device extractor |
+| `web/` | the app (React, Vite, Tailwind), deployed on Cloudflare Pages; `functions/` proxies `/api` and `/extractor` to the API |
+| `backend/static/` | on-device document extractor and the original single-page privacy demo (`/app/`) |
 | `sev-ai-frontend/`, `backend/main.py`, `backend/app/` | first hackathon prototype (React), kept for reference |
 
 [backend/ARCHITECTURE.md](backend/ARCHITECTURE.md) has the full design.

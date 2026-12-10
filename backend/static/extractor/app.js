@@ -1,3 +1,11 @@
+// one random id per browser: the server keeps a separate, expiring memory per id
+const SEVAI_SID = (() => {
+  let id = localStorage.getItem("sevai_session");
+  if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/[^A-Za-z0-9_-]/g, ""); localStorage.setItem("sevai_session", id); }
+  return id;
+})();
+const sfetch = (url, opts = {}) => fetch(url, { ...opts, headers: { ...(opts.headers || {}), "X-Session-Id": SEVAI_SID } });
+
 /* Orchestration: image -> OCR -> SLM extraction (everything) -> masking
  * (derive + whitelist) -> minimal payload -> server.
  *
@@ -141,7 +149,7 @@ function flatten(obj, prefix = "") {
 
 $("send").addEventListener("click", async () => {
   $("serverReply").textContent = "sending…";
-  const res = await fetch("/api/profile/attributes", {
+  const res = await sfetch("/api/profile/attributes", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(lastPayload),
