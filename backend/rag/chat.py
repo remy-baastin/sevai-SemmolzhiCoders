@@ -14,6 +14,7 @@ results still go back to the caller -- the system degrades from
 """
 
 import json
+import re
 
 from compiler.client import LLMError, make_llm
 from pipeline import config as pconfig
@@ -163,6 +164,131 @@ def followup_questions(results, profile, max_questions=3):
     ]
 
 
+# ---- topical retrieval tuned for people describing themselves ---------------
+
+# Words that carry no topic: they match hundreds of schemes and drown the
+# words that matter ("farmer"). The user's state is applied as a filter, so
+# its name is dropped from the query too.
+_FILLER = {
+    "scheme", "schemes", "support", "help", "helps", "assistance", "government", "govt",
+    "what", "which", "can", "could", "get", "got", "i", "im", "am", "a", "an", "my", "me",
+    "for", "in", "of", "the", "to", "and", "or", "is", "are", "any", "available", "benefit",
+    "benefits", "please", "tell", "about", "there", "do", "does", "need", "want", "looking",
+    "from", "with", "under", "options", "opportunities", "programme", "program", "plan",
+}
+
+# occupation -> scheme categories that serve it
+OCCUPATION_CATEGORIES = {
+    "farmer": {"Agriculture", "Rural & Environment"},
+    "fisherman": {"Agriculture", "Rural & Environment"},
+    "construction_worker": {"Skills & Employment", "Social welfare & Empowerment", "Housing & Shelter"},
+    "unorganised_worker": {"Skills & Employment", "Social welfare & Empowerment"},
+    "domestic_worker": {"Skills & Employment", "Social welfare & Empowerment"},
+    "sanitation_worker": {"Skills & Employment", "Social welfare & Empowerment", "Utility & Sanitation"},
+    "transport_worker": {"Skills & Employment", "Transport & Infrastructure"},
+    "artisan": {"Business & Entrepreneurship", "Skills & Employment"},
+    "weaver": {"Business & Entrepreneurship", "Skills & Employment"},
+    "handloom_worker": {"Business & Entrepreneurship", "Skills & Employment"},
+    "street_vendor": {"Business & Entrepreneurship", "Banking", "Financial Services and Insurance"},
+    "entrepreneur": {"Business & Entrepreneurship", "Banking", "Financial Services and Insurance"},
+    "student": {"Education & Learning"},
+    "teacher": {"Education & Learning"},
+    "homemaker": {"Women and Child", "Social welfare & Empowerment"},
+}
+
+# how schemes phrase each occupation (added to the query)
+OCCUPATION_TERMS = {
+    "farmer": "farmers agriculture crop kisan",
+    "fisherman": "fishermen fisheries fishing",
+    "construction_worker": "building and other construction workers welfare board registered worker",
+    "unorganised_worker": "unorganised sector workers welfare",
+    "domestic_worker": "domestic workers welfare board",
+    "sanitation_worker": "sanitation workers safai karamchari",
+    "transport_worker": "transport workers drivers welfare",
+    "artisan": "artisans craftsmen handicrafts",
+    "weaver": "weavers handloom",
+    "handloom_worker": "handloom weavers",
+    "street_vendor": "street vendors hawkers",
+    "entrepreneur": "entrepreneurs enterprise business loan",
+    "student": "students scholarship",
+    "homemaker": "women",
+}
+
+# topic words in the request -> categories
+KEYWORD_CATEGORIES = [
+    ({"farmer", "farmers", "farm", "farming", "crop", "crops", "agriculture", "kisan", "irrigation",
+      "seed", "seeds", "fertilizer", "tractor", "dairy", "cattle", "livestock", "horticulture"},
+     {"Agriculture", "Rural & Environment"}),
+    ({"fish", "fisherman", "fishermen", "fishing", "fisheries", "boat"}, {"Agriculture", "Rural & Environment"}),
+    ({"scholarship", "scholarships", "student", "students", "college", "school", "study", "studies",
+      "education", "fees", "degree", "engineering", "hostel"}, {"Education & Learning"}),
+    ({"loan", "loans", "business", "startup", "enterprise", "entrepreneur", "shop", "self-employment",
+      "subsidy", "credit"}, {"Business & Entrepreneurship", "Banking", "Financial Services and Insurance"}),
+    ({"house", "housing", "home", "shelter", "rent"}, {"Housing & Shelter"}),
+    ({"health", "hospital", "medical", "treatment", "insurance", "surgery", "disease"},
+     {"Health & Wellness", "Financial Services and Insurance"}),
+    ({"job", "jobs", "employment", "training", "skill", "skills", "unemployed"}, {"Skills & Employment"}),
+    ({"pension", "widow", "elderly", "old"}, {"Social welfare & Empowerment"}),
+    ({"pregnant", "pregnancy", "maternity", "girl", "daughter", "child", "children"}, {"Women and Child"}),
+]
+
+# Schemes reserved for a group the person has not said they belong to are
+# pushed down (not removed): (words in the scheme name, does the profile/query put them in it?)
+def _group_rules(profile, words):
+    p = profile or {}
+    return [
+        (("disabled", "disability", "divyang", "handicapped", "differently abled", "blind", "deaf"),
+         p.get("disability") is True or bool(words & {"disabled", "disability", "divyang", "handicapped"})),
+        (("widow",), p.get("marital_status") == "widowed" or "widow" in words),
+        (("transgender",), p.get("gender") == "transgender" or "transgender" in words),
+        (("inter caste", "inter-caste", "intercaste"), bool(words & {"marriage", "married", "inter-caste"})),
+        (("scheduled caste", "scheduled tribe", " sc ", " st ", "sc/st", "tribal", "adi dravidar"),
+         p.get("caste_category") in ("sc", "st") or bool(words & {"sc", "st", "tribal", "dalit"})),
+        (("minority", "minorities"), p.get("minority") is True or "minority" in words),
+        (("journalist",), p.get("occupation") == "journalist" or "journalist" in words),
+    ]
+
+
+def topical_search(index, query, profile, state=None, k=10):
+    """Hybrid search on a cleaned query, re-ranked by category fit and
+    penalising schemes reserved for groups the person is not part of."""
+    from rules import attributes as A
+    raw_words = set(re.findall(r"[a-z][a-z/-]*", (query or "").lower()))
+    drop = set(_FILLER)
+    for st in A.ATTRIBUTES["state"]["values"]:
+        drop.update(st.lower().split())
+    cleaned = " ".join(w for w in re.findall(r"[A-Za-z0-9/-]+", query or "")
+                       if w.lower() not in drop)
+    occupation = (profile or {}).get("occupation")
+    if occupation:
+        cleaned = f"{cleaned} {OCCUPATION_TERMS.get(occupation, occupation.replace('_', ' '))}"
+    cleaned = cleaned.strip() or (query or "")
+
+    want = set(OCCUPATION_CATEGORIES.get(occupation, set()))
+    for words, cats in KEYWORD_CATEGORIES:
+        if raw_words & words or (occupation and occupation in words):
+            want |= cats
+
+    hits = index.search_schemes(cleaned, state=state, k=k * 4)
+    meta = {s["id"]: s for s in index.schemes}
+    groups = _group_rules(profile, raw_words)
+
+    def key(item):
+        rank, h = item
+        m = meta.get(h["id"], {})
+        name = f" {m.get('name', h.get('name', '')).lower()} "
+        score = rank
+        if want and want & set(m.get("categories") or []):
+            score -= k  # category fit outweighs small lexical differences
+        for terms, belongs in groups:
+            if not belongs and any(t in name for t in terms):
+                score += 3 * k
+        return score
+
+    ranked = [h for _, h in sorted(enumerate(hits), key=key)]
+    return ranked[:k]
+
+
 class _NoLLM:
     """Stand-in when no API key is configured: every call takes the degraded path."""
 
@@ -239,7 +365,7 @@ class Chat:
         # topical retrieval first.
         state = profile.get("state")
         if mode == "find":
-            hits = self.index.search_schemes(query, state=state, k=8)
+            hits = topical_search(self.index, query, profile, state=state, k=8)
         else:
             # Discovery is rules-first: every scheme with compiled rules is
             # evaluated against the profile (microseconds each), so nothing
@@ -247,10 +373,9 @@ class Chat:
             # supplies topical candidates for the not-yet-compiled rest.
             hits = [{"id": sid} for sid in self.store.rules
                     if self.store.rules[sid].get("tree")]
-            profile_query = " ".join(str(v) for v in profile.values())
             # topical relevance to what the person actually said + who they are
-            topical_hits = self.index.search_schemes(f"{query} {profile_query}".strip(),
-                                                     state=state, k=40)
+            topical_hits = topical_search(self.index, f"{message} {query}", profile,
+                                          state=state, k=40)
             topical_rank = {h["id"]: i for i, h in enumerate(topical_hits)}
             for hit in topical_hits:
                 if all(h["id"] != hit["id"] for h in hits):
