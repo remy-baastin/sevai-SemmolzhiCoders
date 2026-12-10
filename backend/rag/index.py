@@ -81,14 +81,32 @@ class Index:
     def __init__(self):
         self.meta = json.loads((INDEX_DIR / "meta.json").read_text(encoding="utf-8"))
         self.schemes = list(pio.read_jsonl(INDEX_DIR / "scheme_meta.jsonl"))
-        self.passages = list(pio.read_jsonl(INDEX_DIR / "passage_meta.jsonl"))
         self.scheme_vecs = np.load(INDEX_DIR / "scheme_vecs.npy")
-        self.passage_vecs = np.load(INDEX_DIR / "passage_vecs.npy")
         self.scheme_bm25 = BM25([s["text"] for s in self.schemes])
-        self.passage_bm25 = BM25([p["text"] for p in self.passages])
-        self._by_scheme = {}
-        for i, p in enumerate(self.passages):
-            self._by_scheme.setdefault(p["scheme_id"], []).append(i)
+        # Passages are only needed to answer questions about one scheme, so
+        # they load on first use, and their vectors are memory-mapped rather
+        # than read into RAM (keeps the API inside a 512 MB instance).
+        self._passages = None
+        self._passage_vecs = None
+        self._by_scheme = None
+
+    @property
+    def passages(self):
+        self._load_passages()
+        return self._passages
+
+    @property
+    def passage_vecs(self):
+        self._load_passages()
+        return self._passage_vecs
+
+    def _load_passages(self):
+        if self._passages is None:
+            self._passages = list(pio.read_jsonl(INDEX_DIR / "passage_meta.jsonl"))
+            self._passage_vecs = np.load(INDEX_DIR / "passage_vecs.npy", mmap_mode="r")
+            self._by_scheme = {}
+            for i, p in enumerate(self._passages):
+                self._by_scheme.setdefault(p["scheme_id"], []).append(i)
 
     # -- mode B: find schemes ------------------------------------------------
 
@@ -121,16 +139,16 @@ class Index:
     def search_passages(self, query: str, scheme_id: str, k=4):
         from . import embedder
 
+        self._load_passages()
         rows = self._by_scheme.get(scheme_id, [])
         if not rows:
             return []
         qvec = embedder.encode_query(query)
-        sub = self.passage_vecs[rows] @ qvec
+        sub = np.asarray(self.passage_vecs[rows]) @ qvec
         dense_rank = [rows[i] for i in np.argsort(-sub)]
-        mask = [False] * len(self.passages)
-        for i in rows:
-            mask[i] = True
-        lex_rank = [i for i, _ in self.passage_bm25.top(query, len(rows), mask=mask)]
+        # lexical ranking over this scheme's few passages only
+        local = BM25([self._passages[i]["text"] for i in rows])
+        lex_rank = [rows[j] for j, _ in local.top(query, len(rows))]
 
         fused, scores = rrf(dense_rank, lex_rank)
         return [

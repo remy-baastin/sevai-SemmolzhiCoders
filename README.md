@@ -16,7 +16,7 @@ The app has five parts: **Home**, a **scheme explorer** (search and filter all 3
 
 ## Stack
 
-FastAPI · Python 3.12 · bge-small embeddings (ONNX Runtime to serve, PyTorch to build) + BM25 hybrid retrieval · Gemini or Groq (rule compiler + chat narration) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
+FastAPI · Python 3.12 · bge-small embeddings + BM25 hybrid retrieval with a MiniLM cross-encoder reranker (ONNX Runtime) · Gemini or Groq (rule compiler + chat narration) · Tesseract.js + WebLLM in the browser · 68 pytest tests.
 
 ## Run it
 
@@ -50,6 +50,13 @@ Frontend: `cd web; npm install; npm run build; npx wrangler pages deploy` (Cloud
 
 API: 
 `render.yaml` is a Render Blueprint for the free plan: New → Blueprint → this repo. Queries are embedded with the int8 ONNX export of bge-small (cosine ≥ 0.99 to the full model), which keeps the service under the 512 MB limit.
+
+## Evaluation
+
+Measured, not assumed: see [backend/evals/README.md](backend/evals/README.md).
+
+- **Search:** 294 benchmark requests; hybrid BM25 + bge retrieval re-ranked by a MiniLM cross-encoder finds the right scheme in the top 10 for 85% (vs 80% hybrid, 75% either alone), first place 57%.
+- **Eligibility:** on 88 test applicants written from scheme text by a second model, verdicts are 84% accurate when decided, and false "eligible" verdicts dropped from 68% to 30% after the fixes the benchmark exposed.
 
 ## Layout
 

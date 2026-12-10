@@ -30,7 +30,7 @@ class CrossEncoder:
         self.tok.enable_truncation(MAX_TOKENS)
         self.tok.enable_padding()
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
+        opts.intra_op_num_threads = 1
         self.sess = ort.InferenceSession(hf_hub_download(repo, "onnx/model_quantized.onnx"),
                                          sess_options=opts, providers=["CPUExecutionProvider"])
         self.inputs = {i.name for i in self.sess.get_inputs()}
