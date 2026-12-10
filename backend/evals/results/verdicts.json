@@ -1,0 +1,14 @@
+{
+ "schemes": 44,
+ "cases": 88,
+ "accuracy_on_decided": 0.841,
+ "false_eligible_rate": 0.295,
+ "false_ineligible_rate": 0.023,
+ "needs_info_rate": 0.0,
+ "confusion": {
+  "eligible->eligible": 43,
+  "eligible->ineligible": 1,
+  "ineligible->eligible": 13,
+  "ineligible->ineligible": 31
+ }
+}

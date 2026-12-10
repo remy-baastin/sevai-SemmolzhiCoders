@@ -24,7 +24,7 @@ from pipeline import io as pio
 from rules.render import atoms, render_atom
 from rules.validate import RuleValidationError, validate
 
-from .client import LLMError, make_llm
+from .client import LLMError, QuotaExhausted, make_llm
 from .coverage import enforce_coverage
 from .grounding import GroundingFailure, ground_tree
 from .prompts import compile_messages, entailment_messages
@@ -78,6 +78,8 @@ def _try_candidate(candidate, record, llm, failures):
                     f"entailment:{len(bad) or 'count_mismatch'} unsupported condition(s)"
                 )
                 return None
+        except QuotaExhausted:
+            raise
         except LLMError as exc:
             failures.append(f"entailment_error:{exc}")
             return None
@@ -93,6 +95,8 @@ def compile_scheme(record, llm):
     # Rung 1: single deterministic attempt.
     try:
         candidate = llm.ask(compile_messages(eligibility, name, state))
+    except QuotaExhausted:
+        raise
     except LLMError as exc:
         candidate, _ = None, failures.append(f"compile_error:{exc}")
     tree = _try_candidate(candidate, record, llm, failures) if candidate else None
@@ -106,6 +110,8 @@ def compile_scheme(record, llm):
                 candidate = llm.ask(
                     compile_messages(eligibility, name, state), temperature=0.4
                 )
+            except QuotaExhausted:
+                raise
             except LLMError as exc:
                 failures.append(f"compile_error:{exc}")
                 continue
@@ -171,7 +177,12 @@ def run(limit=None, only=None, force=False, requests_per_second=1.0):
 
     counts = {STATUS_OK: 0, STATUS_PARTIAL: 0, STATUS_FAILED: 0}
     for i, record in enumerate(todo, 1):
-        entry = compile_scheme(record, llm)
+        try:
+            entry = compile_scheme(record, llm)
+        except QuotaExhausted as exc:
+            print(f"\nstopped: daily quota used up ({str(exc)[:120]}). "
+                  f"Rerun later; finished schemes are kept.")
+            break
         existing[entry["id"]] = entry
         counts[entry["status"]] += 1
         # Checkpoint every scheme: a crash costs one scheme, not the run.

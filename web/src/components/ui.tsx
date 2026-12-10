@@ -4,6 +4,7 @@ import { type SchemeCard, type Verdict, schemeName } from '../lib/api';
 
 const VERDICTS: Record<Verdict['verdict'], { text: string; cls: string; Icon: any }> = {
   eligible: { text: 'Eligible', cls: 'bg-green-100 text-green-700', Icon: CircleCheck },
+  likely_eligible: { text: 'Likely eligible', cls: 'bg-emerald-50 text-emerald-700', Icon: CircleCheck },
   needs_info: { text: 'Need more info', cls: 'bg-amber-100 text-amber-700', Icon: CircleHelp },
   ineligible: { text: 'Not eligible', cls: 'bg-red-100 text-red-700', Icon: CircleX },
   unverified: { text: 'Check manually', cls: 'bg-gray-100 text-gray-600', Icon: CircleDashed },

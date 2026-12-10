@@ -36,7 +36,7 @@ export interface SchemeCard {
 }
 
 export interface Verdict {
-  verdict: 'eligible' | 'ineligible' | 'needs_info' | 'unverified';
+  verdict: 'eligible' | 'likely_eligible' | 'ineligible' | 'needs_info' | 'unverified';
   note?: string;
   matched?: number;
   missing?: string[];

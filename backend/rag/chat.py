@@ -55,6 +55,7 @@ Answer the user using ONLY the CONTEXT below. Rules:
 - Never invent scheme facts. If the context does not contain the answer, say so and name which scheme detail is missing.
 - Eligibility verdicts in the context are computed by a deterministic rule engine. Report them as given -- never second-guess them, never produce your own eligibility judgement.
 - A "needs more info" verdict lists what is unknown; tell the user what to provide or upload.
+- "likely_eligible" means every condition that could be checked is met; tell the user to confirm the "verify manually" clauses.
 - Clauses marked "verify manually" could not be checked automatically; quote them to the user as things to confirm themselves.
 - If the context contains "ask_the_user_next" questions, end your reply by asking them (naturally, at most three) — they are computed from the eligibility rules and each answer will unlock schemes.
 - An "unverified" verdict only means the rules were not checked automatically. Do not apologise for it: present the most relevant schemes, say in one line what each gives (from its "benefits") and who it is for (from its "eligibility"), and tell the user to confirm eligibility on the scheme page.
@@ -73,6 +74,13 @@ class SchemeStore:
 
     def verdict(self, scheme_id, profile, documents=None):
         """Rule-engine verdict for one scheme, or an honest 'uncompiled'."""
+        # A state scheme is only for that state's residents, whether or not the
+        # compiled rules repeat it. Checked first, for every scheme.
+        rec = self.records.get(scheme_id)
+        scheme_state = rec["derived"]["state"]["value"] if rec else None
+        if scheme_state and profile.get("state") and profile["state"] != scheme_state:
+            return {"verdict": "ineligible", "matched": 0,
+                    "failed": [f"only for residents of {scheme_state}"]}
         entry = self.rules.get(scheme_id)
         if not entry or not entry.get("tree"):
             return {"verdict": "unverified",
@@ -86,6 +94,12 @@ class SchemeStore:
         if result.verdict == "needs_info":
             out["missing"] = sorted(
                 a for a in result.unknown_attributes() if a != "unsupported")
+            if not out["missing"]:
+                # Every condition the rules can check is met; what is left are
+                # clauses no attribute can express. Say so instead of hiding the
+                # match behind "need more info" -- they are listed below as
+                # verify_manually for the person to confirm.
+                out["verdict"] = "likely_eligible"
         manual = [a["unsupported"] for a in _tree_atoms(entry["tree"])
                   if "unsupported" in a]
         if manual:
@@ -405,6 +419,8 @@ class Chat:
             v = r["verdict"]
             if v == "eligible":
                 return (0, 0)
+            if v == "likely_eligible":
+                return (0, 1)
             if v == "needs_info":
                 return (1, -r.get("matched", 0)) if r.get("matched") else (3, 0)
             if v == "unverified":
@@ -418,7 +434,7 @@ class Chat:
             # else must not outrank the schemes the person asked about.
             def discover_rank(r):
                 t = topical_rank.get(r["id"])
-                if r["verdict"] == "eligible":
+                if r["verdict"] in ("eligible", "likely_eligible"):
                     return (0, t if t is not None else 99)
                 if t is None:  # rule-sourced but off-topic
                     return (2, -r.get("matched", 0))

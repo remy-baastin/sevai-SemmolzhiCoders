@@ -21,6 +21,11 @@ class LLMError(Exception):
     pass
 
 
+class QuotaExhausted(LLMError):
+    """Daily quota is used up: retrying today is pointless. Callers that batch
+    (the compiler) stop instead of recording the item as failed."""
+
+
 class GroqJSON:
     def __init__(self, model=None, requests_per_second=1.0, max_retries=5):
         load_dotenv()
@@ -51,7 +56,9 @@ class GroqJSON:
     # (an HTTP 429 whose body says tokens/day, which backoff cannot fix).
     # Names are matched as substrings against what the account actually
     # serves via models.list(), so a renamed model degrades to "skip".
-    FALLBACK_PREFERENCE = ("llama-3.3-70b", "llama-3.1-8b", "gemma2-9b")
+    # Only models strong enough to write valid rule trees: small models
+    # (llama-3.1-8b, gemma2-9b) produced mostly invalid output in practice.
+    FALLBACK_PREFERENCE = ("gpt-oss-120b", "qwen3")
 
     def _available_models(self):
         try:
@@ -83,11 +90,13 @@ class GroqJSON:
                 self.calls += 1
                 return self._parse(self._complete(messages, temperature))
             except LLMError:
-                raise  # unparseable content is the caller's problem, not a retry
+                raise  # unparseable content / quota: the caller's problem, not a retry
             except Exception as exc:  # rate limits, transient network
                 last_error = exc
-                if self._quota_exhausted(exc) and self._switch_model():
-                    continue  # retry immediately on the fallback model
+                if self._quota_exhausted(exc):
+                    if self._switch_model():
+                        continue  # retry immediately on the fallback model
+                    raise QuotaExhausted(str(exc)[:300]) from exc
                 time.sleep(min(2 ** attempt * 2, 60))
         raise LLMError(f"gave up after {self.max_retries} attempts: {last_error}")
 
@@ -101,8 +110,10 @@ class GroqJSON:
                 return self._complete(messages, temperature).strip()
             except Exception as exc:
                 last_error = exc
-                if self._quota_exhausted(exc) and self._switch_model():
-                    continue
+                if self._quota_exhausted(exc):
+                    if self._switch_model():
+                        continue
+                    raise QuotaExhausted(str(exc)[:300]) from exc
                 time.sleep(min(2 ** attempt * 2, 60))
         raise LLMError(f"gave up after {self.max_retries} attempts: {last_error}")
 
@@ -175,6 +186,11 @@ class GeminiJSON(GroqJSON):
 
     def _switch_model(self):
         return False
+
+    @staticmethod
+    def _quota_exhausted(exc) -> bool:
+        text = str(exc).lower()
+        return "429" in text and ("per day" in text or "perday" in text or "daily" in text)
 
 
 def make_llm(requests_per_second=1.0):

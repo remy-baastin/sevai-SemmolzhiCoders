@@ -84,10 +84,11 @@ export default function SchemeDetailPage() {
               </>
             )}
             {v.verdict === 'eligible' && 'Based on your profile, you meet every condition the rules can check.'}
+            {v.verdict === 'likely_eligible' && 'You meet every condition we could check automatically. Confirm the remaining conditions below yourself before applying.'}
             {v.verdict === 'ineligible' && <>Not met: {(v.failed || []).join('; ')}</>}
           </p>
           {v.verify_manually && v.verify_manually.length > 0 && (
-            <p className="text-xs text-gray-500 mt-2">Also check yourself: {v.verify_manually.join('; ')}</p>
+            <p className="text-xs text-gray-500 mt-2">Check these yourself: {v.verify_manually.join('; ')}</p>
           )}
         </div>
 
