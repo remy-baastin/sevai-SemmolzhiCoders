@@ -5,7 +5,7 @@ services:
     runtime: python
     plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt && python -c "from rag import embedder; embedder.encode_query('warm up')"
+    buildCommand: pip install -r requirements.txt && python -c "from rag import embedder, reranker; embedder.encode_query('warm up'); reranker.get('minilm')"
     startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /app/
     envVars:
